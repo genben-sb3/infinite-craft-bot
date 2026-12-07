@@ -219,6 +219,7 @@
         <button id="icb-export" class="sec" title="Alle Rezepte als JSON speichern">⬇</button>
         <button id="icb-reset" class="sec" title="Fortschritt des Bots löschen">⟲</button>
         <button id="icb-diag" class="sec" title="Spielspeicher untersuchen">🔍</button></header>
+      <div class="ctl"><button id="icb-sync" style="flex:1">📥 Alle Entdeckungen ins Spiel übernehmen</button></div>
       <div class="stats">
         <div><span id="icb-items">0</span>Elemente</div>
         <div><span id="icb-firsts">0</span>Erstentd.</div>
@@ -236,6 +237,7 @@
     el.querySelector('#icb-min').onclick = () => el.classList.toggle('min');
     el.querySelector('#icb-export').onclick = exportJSON;
     el.querySelector('#icb-diag').onclick = diagnose;
+    el.querySelector('#icb-sync').onclick = syncToGame;
     el.querySelector('#icb-reset').onclick = () => {
       if (!confirm('Bot-Fortschritt wirklich löschen? (Dein normaler Spielstand bleibt.)')) return;
       localStorage.removeItem(STORE); location.reload();
@@ -275,6 +277,42 @@
     ui.el.querySelector('#icb-rate').textContent = times.length;
     ui.toggle.textContent = running ? 'Pause' : 'Start';
   }
+  // ---------- Entdeckungen in den echten Spielstand schreiben ----------
+  // Spiel-DB: "infinite-craft", Store "items" mit Schlüssel [saveId, id] und Werten {id, saveId, text, emoji}.
+  // Es werden nur neue Einträge hinzugefügt, nichts überschrieben. Danach lädt die Seite neu,
+  // damit das Spiel die Elemente einliest (und nicht mit seinem alten Stand überschreibt).
+  const idbReq = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  async function syncToGame() {
+    const wasRunning = running;
+    if (running) stop();
+    try {
+      const db = await idbReq(indexedDB.open('infinite-craft'));
+      if (![...db.objectStoreNames].includes('items') || ![...db.objectStoreNames].includes('saves'))
+        throw new Error('Spielspeicher nicht gefunden – einmal im Spiel etwas kombinieren und nochmal versuchen');
+      const saves = await idbReq(db.transaction('saves').objectStore('saves').getAll());
+      if (!saves.length) throw new Error('Kein Spielstand gefunden');
+      const save = saves.reduce((a, b) => ((b.updated || 0) > (a.updated || 0) ? b : a));
+      const all = await idbReq(db.transaction('items').objectStore('items').getAll());
+      const mine = all.filter(i => i.saveId === save.id);
+      const have = new Set(mine.map(i => i.text));
+      let nextId = mine.reduce((m, i) => Math.max(m, i.id), -1) + 1;
+      const add = state.order.filter(t => !have.has(t));
+      if (!add.length) { db.close(); alert(`Alles schon im Spielstand „${save.name}“ ✅`); if (wasRunning) start(); return; }
+      if (!confirm(`${add.length} neue Elemente in deinen Spielstand „${save.name}“ übernehmen?\nDanach lädt die Seite neu (Lesezeichen danach erneut antippen, um den Bot weiterlaufen zu lassen).`)) {
+        db.close(); if (wasRunning) start(); return;
+      }
+      const tx = db.transaction('items', 'readwrite'), st = tx.objectStore('items');
+      for (const t of add) st.add({ id: nextId++, saveId: save.id, text: t, emoji: state.items[t].emoji || '❔' });
+      await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error); });
+      db.close();
+      location.reload();
+    } catch (e) {
+      log(`❌ Übernehmen fehlgeschlagen: ${e.message}`, 'err');
+      alert('Übernehmen fehlgeschlagen: ' + e.message);
+      if (wasRunning) start();
+    }
+  }
+
   // Untersucht, wie das Spiel seine Elemente speichert (nur lesen, ändert nichts)
   async function diagnose() {
     const out = [`url: ${location.href}`, `ua: ${navigator.userAgent}`, `fetch-capture: ${captured ? captured.url.pathname + captured.url.search : 'none'}`];
@@ -301,6 +339,7 @@
         db.close();
       }
     } catch (e) { out.push('IDB error ' + e.message); }
+    try { if (window.IC) out.push(`IC: ${Object.keys(window.IC).map(k => k + ':' + typeof window.IC[k]).join(', ')}`); } catch (e) { out.push('IC error ' + e.message); }
     const g = Object.keys(window).filter(k => /nuxt|vue|craft|ic|game|store/i.test(k)).slice(0, 40);
     out.push(`globals: ${g.join(', ')}`);
     const box = document.createElement('div');
