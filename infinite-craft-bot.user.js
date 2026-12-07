@@ -16,8 +16,8 @@
 
   // ---------- Einstellungen ----------
   const CFG = {
-    workers: 3,          // wie viele Kombinationen gleichzeitig laufen
-    delayMs: 150,        // Pause pro Worker zwischen zwei Anfragen
+    workers: 2,          // wie viele Anfragen gleichzeitig unterwegs sein dürfen
+    delayMs: 300,        // Mindestabstand zwischen zwei Anfragen (Tempo-Obergrenze)
     newestBias: 0.75,    // Anteil der Versuche, die ein frisch entdecktes Element nutzen
     recentWindow: 40,    // "frisch" = die letzten N Entdeckungen
     feedMax: 200,        // max. Zeilen im Live-Feed
@@ -47,17 +47,23 @@
   };
 
   function buildRequest(a, b) {
-    if (captured && captured.url.searchParams && [...captured.url.searchParams.keys()].length >= 2) {
-      const u = new URL(captured.url.href);
+    let u, init = { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' } };
+    if (captured && [...captured.url.searchParams.keys()].length >= 2) {
+      u = new URL(captured.url.href);
       const keys = [...u.searchParams.keys()];
-      u.searchParams.set(keys[0], a);
-      u.searchParams.set(keys[1], b);
-      return [u.href, { ...captured.init, method: 'GET', credentials: 'same-origin', __icbot: true }];
+      const k1 = keys.includes('first') ? 'first' : keys[0], k2 = keys.includes('second') ? 'second' : keys[1];
+      u.searchParams.set(k1, a);
+      u.searchParams.set(k2, b);
+      init = { ...captured.init, ...init, headers: { ...(captured.init.headers || {}), ...init.headers } };
+    } else {
+      u = new URL('/api/infinite-craft/pair', location.origin);
+      u.searchParams.set('first', a);
+      u.searchParams.set('second', b);
     }
-    const u = new URL('/api/infinite-craft/pair', location.origin);
-    u.searchParams.set('first', a);
-    u.searchParams.set('second', b);
-    return [u.href, { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' }, __icbot: true }];
+    // Sitzungs-Token des Spiels mitschicken (wie das Spiel selbst es tut)
+    const tok = typeof window.craftSessionToken === 'string' ? window.craftSessionToken : '';
+    if (tok || u.searchParams.has('token')) u.searchParams.set('token', tok);
+    return [u.href, { ...init, __icbot: true }];
   }
 
   // ---------- Zustand ----------
@@ -101,11 +107,20 @@
   let gen = 0;            // jede Start-Runde bekommt eine Nummer, alte Worker beenden sich
   let backoffUntil = 0;
   const times = [];
+  // Gemeinsamer Taktgeber für alle Worker: passt das Tempo automatisch an.
+  // Bei 429 deutlich langsamer, bei Erfolg langsam wieder schneller (bis zur Obergrenze CFG.delayMs).
+  let interval = 600, nextSlot = 0, hits429 = 0;
+  async function waitTurn() {
+    const now = Date.now();
+    const at = Math.max(now, nextSlot, backoffUntil);
+    nextSlot = at + interval;
+    if (at > now) await sleep(at - now);
+  }
 
   async function worker(id, myGen = gen) {
     while (running && myGen === gen) {
-      const wait = backoffUntil - Date.now();
-      if (wait > 0) { await sleep(wait); continue; }
+      await waitTurn();
+      if (!running || myGen !== gen) break;
       const p = pickPair();
       if (!p) { log('🏁 Alle Kombinationen ausprobiert!', 'info'); running = false; break; }
       const [a, b, k] = p;
@@ -114,11 +129,19 @@
         const [url, init] = buildRequest(a, b);
         const res = await realFetch(url, init);
         state.stats.requests++;
-        times.push(Date.now());
-        if (res.status === 429 || res.status === 403 || res.status >= 500) {
-          backoffUntil = Date.now() + (res.status === 429 ? 5000 : 3000);
-          log(`⏳ Server bremst (HTTP ${res.status}) – kurze Pause…`, 'warn');
-          continue; // Paar nicht als probiert markieren
+        if (res.status === 429) {
+          hits429++;
+          const ra = parseFloat(res.headers.get('Retry-After'));
+          const pause = ra > 0 ? ra * 1000 : Math.min(3000 * hits429, 30000);
+          interval = Math.min(Math.round(interval * 1.6 + 200), 8000);
+          backoffUntil = Math.max(backoffUntil, Date.now() + pause);
+          log(`🐢 Zu schnell – Server bremst. Pause ${Math.round(pause / 1000)}s, neues Tempo: alle ${(interval / 1000).toFixed(1)}s`, 'warn');
+          continue; // Paar nicht als probiert markieren, kommt später nochmal
+        }
+        if (res.status === 403 || res.status >= 500) {
+          backoffUntil = Date.now() + 5000;
+          log(`⏳ Server-Problem (HTTP ${res.status}) – kurze Pause…`, 'warn');
+          continue;
         }
         if (!res.ok) {
           log(`❌ HTTP ${res.status}. Tipp: kombiniere einmal selbst zwei Elemente im Spiel, dann übernimmt der Bot das Format.`, 'err');
@@ -126,6 +149,9 @@
           continue;
         }
         const data = await res.json();
+        times.push(Date.now());
+        hits429 = 0;
+        interval = Math.max(CFG.delayMs, Math.round(interval * 0.95));
         state.tried[k] = data.result || 'Nothing';
         handleResult(a, b, data);
         save();
@@ -135,7 +161,6 @@
       } finally {
         inFlight.delete(k);
       }
-      await sleep(CFG.delayMs);
     }
   }
 
@@ -227,8 +252,9 @@
         <div><span id="icb-rate">0</span>/min</div>
       </div>
       <div class="ctl">
-        <label>Worker <input id="icb-workers" type="range" min="1" max="8" value="${CFG.workers}"> <span id="icb-wv">${CFG.workers}</span></label>
-        <label>Pause <input id="icb-delay" type="range" min="0" max="1000" step="50" value="${CFG.delayMs}"> <span id="icb-dv">${CFG.delayMs}</span>ms</label>
+        <label>Parallel <input id="icb-workers" type="range" min="1" max="4" value="${CFG.workers}"> <span id="icb-wv">${CFG.workers}</span></label>
+        <label>Min. Abstand <input id="icb-delay" type="range" min="100" max="3000" step="100" value="${CFG.delayMs}"> <span id="icb-dv">${CFG.delayMs}</span>ms</label>
+        <span id="icb-pace"></span>
       </div>
       <div class="feed" id="icb-feed"></div>`;
     document.body.appendChild(el);
@@ -276,6 +302,8 @@
     ui.el.querySelector('#icb-req').textContent = state.stats.requests;
     ui.el.querySelector('#icb-rate').textContent = times.length;
     ui.toggle.textContent = running ? 'Pause' : 'Start';
+    const wait = backoffUntil - now;
+    ui.el.querySelector('#icb-pace').textContent = wait > 0 ? `🐢 Pause ${Math.ceil(wait / 1000)}s` : `⚡ alle ${(interval / 1000).toFixed(1)}s`;
   }
   // ---------- Entdeckungen in den echten Spielstand schreiben ----------
   // Spiel-DB: "infinite-craft", Store "items" mit Schlüssel [saveId, id] und Werten {id, saveId, text, emoji}.
@@ -339,6 +367,8 @@
         db.close();
       }
     } catch (e) { out.push('IDB error ' + e.message); }
+    out.push(`token: ${typeof window.craftSessionToken} len=${(window.craftSessionToken || '').length}`);
+    try { out.push(`IC.craft: ${String(window.IC && IC.craft).slice(0, 500)}`); out.push(`verifyCraftSession: ${String(window.verifyCraftSession).slice(0, 500)}`); } catch (_) {}
     try { if (window.IC) out.push(`IC: ${Object.keys(window.IC).map(k => k + ':' + typeof window.IC[k]).join(', ')}`); } catch (e) { out.push('IC error ' + e.message); }
     const g = Object.keys(window).filter(k => /nuxt|vue|craft|ic|game|store/i.test(k)).slice(0, 40);
     out.push(`globals: ${g.join(', ')}`);
