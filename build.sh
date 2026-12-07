@@ -32,3 +32,4 @@ li{margin:8px 0} code{background:#333;padding:1px 5px;border-radius:4px} .ok{col
 <script>c.onclick=async()=>{try{await navigator.clipboard.writeText(t.value)}catch(e){t.select();document.execCommand("copy")}
 m.innerHTML="<span class=ok>✅ Kopiert! ("+t.value.length+" Zeichen)</span>"}</script>`);
 console.log("bookmarklet:",bm.length,"Zeichen");' $B/min.js
+cp install.html index.html
