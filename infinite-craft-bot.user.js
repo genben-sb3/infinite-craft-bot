@@ -109,7 +109,12 @@
   const times = [];
   // Gemeinsamer Taktgeber für alle Worker: passt das Tempo automatisch an.
   // Bei 429 deutlich langsamer, bei Erfolg langsam wieder schneller (bis zur Obergrenze CFG.delayMs).
-  let interval = 600, nextSlot = 0, hits429 = 0;
+  // Sperre und Tempo überleben ein Neuladen, damit der Bot nach Reload nicht sofort wieder anklopft.
+  const PACE = 'icbot-pace-v1';
+  let interval = 1200, nextSlot = 0, hits429 = 0;
+  try { const p = JSON.parse(localStorage.getItem(PACE)); if (p) { backoffUntil = p.until || 0; interval = p.interval || interval; } } catch (_) {}
+  const savePace = () => localStorage.setItem(PACE, JSON.stringify({ until: backoffUntil, interval }));
+  const fmt = ms => { const t = Math.ceil(ms / 1000); return t >= 60 ? `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')} min` : `${t}s`; };
   async function waitTurn() {
     const now = Date.now();
     const at = Math.max(now, nextSlot, backoffUntil);
@@ -135,7 +140,9 @@
           const pause = ra > 0 ? ra * 1000 : Math.min(3000 * hits429, 30000);
           interval = Math.min(Math.round(interval * 1.6 + 200), 8000);
           backoffUntil = Math.max(backoffUntil, Date.now() + pause);
-          log(`🐢 Zu schnell – Server bremst. Pause ${Math.round(pause / 1000)}s, neues Tempo: alle ${(interval / 1000).toFixed(1)}s`, 'warn');
+          savePace();
+          if (pause > 60000) log(`⛔ neal.fun hat dich vorübergehend gesperrt. Der Bot wartet ${fmt(pause)} und macht dann langsamer weiter. Nicht neu laden/starten – das verlängert die Sperre!`, 'err');
+          else log(`🐢 Zu schnell – Server bremst. Pause ${fmt(pause)}, neues Tempo: alle ${(interval / 1000).toFixed(1)}s`, 'warn');
           continue; // Paar nicht als probiert markieren, kommt später nochmal
         }
         if (res.status === 403 || res.status >= 500) {
@@ -151,7 +158,8 @@
         const data = await res.json();
         times.push(Date.now());
         hits429 = 0;
-        interval = Math.max(CFG.delayMs, Math.round(interval * 0.95));
+        interval = Math.max(CFG.delayMs, Math.round(interval * 0.98));
+        if (state.stats.requests % 10 === 0) savePace();
         state.tried[k] = data.result || 'Nothing';
         handleResult(a, b, data);
         save();
@@ -278,6 +286,7 @@
     dragable(el, el.querySelector('header'));
     pending.forEach(([m, c]) => log(m, c)); pending = [];
     log(`Bereit. ${state.order.length} Elemente bekannt. Drück Start!`, 'info');
+    if (backoffUntil > Date.now()) log(`⛔ Noch gesperrt: ${fmt(backoffUntil - Date.now())}. Du kannst trotzdem Start drücken – der Bot wartet von selbst.`, 'warn');
     setInterval(render, 500);
     render();
   }
@@ -303,7 +312,7 @@
     ui.el.querySelector('#icb-rate').textContent = times.length;
     ui.toggle.textContent = running ? 'Pause' : 'Start';
     const wait = backoffUntil - now;
-    ui.el.querySelector('#icb-pace').textContent = wait > 0 ? `🐢 Pause ${Math.ceil(wait / 1000)}s` : `⚡ alle ${(interval / 1000).toFixed(1)}s`;
+    ui.el.querySelector('#icb-pace').textContent = wait > 0 ? `🐢 Pause ${fmt(wait)}` : `⚡ alle ${(interval / 1000).toFixed(1)}s`;
   }
   // ---------- Entdeckungen in den echten Spielstand schreiben ----------
   // Spiel-DB: "infinite-craft", Store "items" mit Schlüssel [saveId, id] und Werten {id, saveId, text, emoji}.
