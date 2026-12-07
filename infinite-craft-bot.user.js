@@ -217,7 +217,8 @@
         <button id="icb-toggle">Start</button>
         <button id="icb-min" class="sec" title="Ein-/Ausklappen">▁</button>
         <button id="icb-export" class="sec" title="Alle Rezepte als JSON speichern">⬇</button>
-        <button id="icb-reset" class="sec" title="Fortschritt des Bots löschen">⟲</button></header>
+        <button id="icb-reset" class="sec" title="Fortschritt des Bots löschen">⟲</button>
+        <button id="icb-diag" class="sec" title="Spielspeicher untersuchen">🔍</button></header>
       <div class="stats">
         <div><span id="icb-items">0</span>Elemente</div>
         <div><span id="icb-firsts">0</span>Erstentd.</div>
@@ -234,6 +235,7 @@
     ui.toggle.onclick = () => (running ? stop() : start());
     el.querySelector('#icb-min').onclick = () => el.classList.toggle('min');
     el.querySelector('#icb-export').onclick = exportJSON;
+    el.querySelector('#icb-diag').onclick = diagnose;
     el.querySelector('#icb-reset').onclick = () => {
       if (!confirm('Bot-Fortschritt wirklich löschen? (Dein normaler Spielstand bleibt.)')) return;
       localStorage.removeItem(STORE); location.reload();
@@ -273,6 +275,44 @@
     ui.el.querySelector('#icb-rate').textContent = times.length;
     ui.toggle.textContent = running ? 'Pause' : 'Start';
   }
+  // Untersucht, wie das Spiel seine Elemente speichert (nur lesen, ändert nichts)
+  async function diagnose() {
+    const out = [`url: ${location.href}`, `ua: ${navigator.userAgent}`, `fetch-capture: ${captured ? captured.url.pathname + captured.url.search : 'none'}`];
+    const cut = (v, n = 400) => { let t; try { t = JSON.stringify(v); } catch (_) { t = String(v); } return t && t.length > n ? t.slice(0, n) + '…' : t; };
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i), v = localStorage.getItem(k) || '';
+        out.push(`LS ${k} (${v.length}): ${v.slice(0, 300)}`);
+      }
+    } catch (e) { out.push('LS error ' + e.message); }
+    try {
+      const dbs = indexedDB.databases ? await indexedDB.databases() : [];
+      out.push(`IDB count: ${dbs.length}`);
+      for (const info of dbs) {
+        const db = await new Promise((res, rej) => { const r = indexedDB.open(info.name); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+        out.push(`IDB ${info.name} v${db.version} stores=[${[...db.objectStoreNames].join(', ')}]`);
+        for (const sn of db.objectStoreNames) {
+          const tx = db.transaction(sn, 'readonly'), st = tx.objectStore(sn);
+          const count = await new Promise(r => { const q = st.count(); q.onsuccess = () => r(q.result); q.onerror = () => r('?'); });
+          const first = await new Promise(r => { const q = st.openCursor(); q.onsuccess = () => { const c = q.result; r(c ? { key: c.key, value: c.value } : null); }; q.onerror = () => r(null); });
+          out.push(`  store ${sn}: keyPath=${cut(st.keyPath)} autoInc=${st.autoIncrement} indexes=[${[...st.indexNames].join(',')}] count=${count}`);
+          out.push(`  first: ${cut(first, 600)}`);
+        }
+        db.close();
+      }
+    } catch (e) { out.push('IDB error ' + e.message); }
+    const g = Object.keys(window).filter(k => /nuxt|vue|craft|ic|game|store/i.test(k)).slice(0, 40);
+    out.push(`globals: ${g.join(', ')}`);
+    const box = document.createElement('div');
+    box.style.cssText = 'position:fixed;inset:8px;z-index:1000000;background:#111;color:#eee;padding:10px;border-radius:10px;display:flex;flex-direction:column;gap:8px;font:13px system-ui';
+    box.innerHTML = '<b>🔍 Speicher-Info – kopieren und an Claude schicken</b><textarea style="flex:1;font:11px monospace;background:#222;color:#ddd"></textarea><div style="display:flex;gap:8px"><button style="flex:1;padding:10px">📋 Kopieren</button><button style="flex:1;padding:10px">Schließen</button></div>';
+    const ta = box.querySelector('textarea'); ta.value = out.join('\n');
+    const [cp, cl] = box.querySelectorAll('button');
+    cp.onclick = async () => { try { await navigator.clipboard.writeText(ta.value); } catch (_) { ta.select(); document.execCommand('copy'); } cp.textContent = '✅ Kopiert'; };
+    cl.onclick = () => box.remove();
+    document.body.appendChild(box);
+  }
+
   function exportJSON() {
     const blob = new Blob([JSON.stringify(state.items, null, 2)], { type: 'application/json' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
