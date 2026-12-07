@@ -1,0 +1,297 @@
+// ==UserScript==
+// @name         Infinite Craft Auto-Bot (Live)
+// @namespace    ben.fun.icbot
+// @version      1.0
+// @description  Kombiniert automatisch Elemente in Infinite Craft und zeigt alles live in einem Panel an.
+// @match        https://neal.fun/infinite-craft/*
+// @match        https://neal.fun/infinite-craft
+// @run-at       document-start
+// @grant        none
+// ==/UserScript==
+
+(function () {
+  'use strict';
+  if (window.__icbot) return;            // nicht doppelt laden
+  window.__icbot = true;
+
+  // ---------- Einstellungen ----------
+  const CFG = {
+    workers: 3,          // wie viele Kombinationen gleichzeitig laufen
+    delayMs: 150,        // Pause pro Worker zwischen zwei Anfragen
+    newestBias: 0.75,    // Anteil der Versuche, die ein frisch entdecktes Element nutzen
+    recentWindow: 40,    // "frisch" = die letzten N Entdeckungen
+    feedMax: 200,        // max. Zeilen im Live-Feed
+  };
+  const BASE = [
+    { text: 'Water', emoji: '💧' },
+    { text: 'Fire', emoji: '🔥' },
+    { text: 'Wind', emoji: '🌬️' },
+    { text: 'Earth', emoji: '🌍' },
+  ];
+  const STORE = 'icbot-state-v1';
+
+  // ---------- Anfrageformat vom Spiel mitschneiden ----------
+  // Falls neal.fun das API-Format ändert: einmal selbst etwas kombinieren,
+  // dann übernimmt der Bot das Format der echten Anfrage.
+  const realFetch = window.fetch.bind(window);
+  let captured = null; // { url: URL, init }
+  window.fetch = function (input, init) {
+    try {
+      const url = typeof input === 'string' ? input : input.url;
+      if (url && url.includes('/api/infinite-craft/pair') && !(init && init.__icbot)) {
+        captured = { url: new URL(url, location.href), init: init || {} };
+        log(`ℹ️ Spiel-Anfrage mitgeschnitten: ${captured.url.pathname}${captured.url.search}`, 'info');
+      }
+    } catch (_) {}
+    return realFetch(input, init);
+  };
+
+  function buildRequest(a, b) {
+    if (captured && captured.url.searchParams && [...captured.url.searchParams.keys()].length >= 2) {
+      const u = new URL(captured.url.href);
+      const keys = [...u.searchParams.keys()];
+      u.searchParams.set(keys[0], a);
+      u.searchParams.set(keys[1], b);
+      return [u.href, { ...captured.init, method: 'GET', credentials: 'same-origin', __icbot: true }];
+    }
+    const u = new URL('/api/infinite-craft/pair', location.origin);
+    u.searchParams.set('first', a);
+    u.searchParams.set('second', b);
+    return [u.href, { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' }, __icbot: true }];
+  }
+
+  // ---------- Zustand ----------
+  let state = load() || {
+    items: Object.fromEntries(BASE.map(i => [i.text, { emoji: i.emoji, from: null, firstDiscovery: false, n: 0 }])),
+    order: BASE.map(i => i.text),
+    tried: {},
+    stats: { requests: 0, newItems: 0, firsts: 0, nothing: 0 },
+  };
+  function load() { try { return JSON.parse(localStorage.getItem(STORE)); } catch (_) { return null; } }
+  let saveTimer = null;
+  function save() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => localStorage.setItem(STORE, JSON.stringify(state)), 500);
+  }
+
+  const pairKey = (a, b) => (a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`);
+  const rnd = arr => arr[Math.floor(Math.random() * arr.length)];
+  const inFlight = new Set();
+
+  function pickPair() {
+    const all = state.order;
+    const recent = all.slice(-CFG.recentWindow);
+    for (let i = 0; i < 300; i++) {
+      const a = Math.random() < CFG.newestBias ? rnd(recent) : rnd(all);
+      const b = rnd(all);
+      const k = pairKey(a, b);
+      if (!state.tried[k] && !inFlight.has(k)) return [a, b, k];
+    }
+    // Fallback: systematisch suchen
+    for (let i = all.length - 1; i >= 0; i--)
+      for (let j = 0; j <= i; j++) {
+        const k = pairKey(all[i], all[j]);
+        if (!state.tried[k] && !inFlight.has(k)) return [all[i], all[j], k];
+      }
+    return null;
+  }
+
+  // ---------- Bot-Schleife ----------
+  let running = false;
+  let gen = 0;            // jede Start-Runde bekommt eine Nummer, alte Worker beenden sich
+  let backoffUntil = 0;
+  const times = [];
+
+  async function worker(id, myGen = gen) {
+    while (running && myGen === gen) {
+      const wait = backoffUntil - Date.now();
+      if (wait > 0) { await sleep(wait); continue; }
+      const p = pickPair();
+      if (!p) { log('🏁 Alle Kombinationen ausprobiert!', 'info'); running = false; break; }
+      const [a, b, k] = p;
+      inFlight.add(k);
+      try {
+        const [url, init] = buildRequest(a, b);
+        const res = await realFetch(url, init);
+        state.stats.requests++;
+        times.push(Date.now());
+        if (res.status === 429 || res.status === 403 || res.status >= 500) {
+          backoffUntil = Date.now() + (res.status === 429 ? 5000 : 3000);
+          log(`⏳ Server bremst (HTTP ${res.status}) – kurze Pause…`, 'warn');
+          continue; // Paar nicht als probiert markieren
+        }
+        if (!res.ok) {
+          log(`❌ HTTP ${res.status}. Tipp: kombiniere einmal selbst zwei Elemente im Spiel, dann übernimmt der Bot das Format.`, 'err');
+          backoffUntil = Date.now() + 4000;
+          continue;
+        }
+        const data = await res.json();
+        state.tried[k] = data.result || 'Nothing';
+        handleResult(a, b, data);
+        save();
+      } catch (e) {
+        log(`❌ Fehler: ${e.message}`, 'err');
+        backoffUntil = Date.now() + 3000;
+      } finally {
+        inFlight.delete(k);
+      }
+      await sleep(CFG.delayMs);
+    }
+  }
+
+  function handleResult(a, b, data) {
+    const r = data.result;
+    const ea = state.items[a]?.emoji || '', eb = state.items[b]?.emoji || '';
+    if (!r || r === 'Nothing') {
+      state.stats.nothing++;
+      log(`${ea} ${a} + ${eb} ${b} = ∅`, 'dim');
+      return;
+    }
+    const known = !!state.items[r];
+    if (!known) {
+      state.items[r] = { emoji: data.emoji || '❔', from: [a, b], firstDiscovery: !!data.isNew, n: state.order.length };
+      state.order.push(r);
+      state.stats.newItems++;
+      if (data.isNew) state.stats.firsts++;
+    }
+    const tag = data.isNew ? 'first' : known ? 'dim' : 'new';
+    const prefix = data.isNew ? '🏆 ERSTENTDECKUNG! ' : known ? '' : '✨ ';
+    log(`${prefix}${ea} ${a} + ${eb} ${b} = ${data.emoji || ''} ${r}`, tag);
+    if (!known) pop(`${data.emoji || ''} ${r}`, data.isNew);
+  }
+
+  function start() {
+    if (running) return;
+    running = true;
+    gen++;
+    log(`▶️ Bot gestartet mit ${CFG.workers} Workern`, 'info');
+    for (let i = 0; i < CFG.workers; i++) worker(i);
+    render();
+  }
+  function stop() { running = false; log('⏸️ Pausiert', 'info'); render(); }
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+  // ---------- Live-Panel ----------
+  let ui = {};
+  function buildUI() {
+    const css = `
+      #icbot{position:fixed;top:12px;right:12px;width:380px;max-height:85vh;z-index:999999;
+        background:rgba(18,18,28,.94);color:#eee;font:13px/1.35 system-ui,sans-serif;border-radius:12px;
+        box-shadow:0 8px 30px rgba(0,0,0,.4);display:flex;flex-direction:column;overflow:hidden}
+      #icbot header{display:flex;align-items:center;gap:8px;padding:10px 12px;background:#2a2a40;cursor:move}
+      #icbot header b{flex:1}
+      #icbot button{background:#4b4bff;color:#fff;border:0;border-radius:6px;padding:5px 10px;cursor:pointer;font-weight:600}
+      #icbot button.sec{background:#444}
+      #icbot .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:8px 12px;text-align:center}
+      #icbot .stats div{background:#24243a;border-radius:6px;padding:4px}
+      #icbot .stats span{display:block;font-size:18px;font-weight:700}
+      #icbot .ctl{padding:0 12px 8px;display:flex;gap:10px;align-items:center;font-size:12px}
+      #icbot .ctl input{width:90px}
+      #icbot .feed{overflow:auto;padding:4px 12px 12px;flex:1;min-height:120px}
+      #icbot .feed div{padding:2px 0;border-bottom:1px solid #ffffff0d;animation:icin .25s}
+      #icbot .new{color:#9fe8a0} #icbot .first{color:#ffd54a;font-weight:700}
+      #icbot .dim{color:#888} #icbot .warn{color:#ffb74d} #icbot .err{color:#ff6b6b} #icbot .info{color:#8ab4ff}
+      @keyframes icin{from{opacity:0;transform:translateX(10px)}to{opacity:1}}
+      .icbot-pop{position:fixed;left:50%;top:40%;transform:translate(-50%,-50%);z-index:999998;
+        font:700 28px system-ui;color:#222;background:#fff;padding:10px 20px;border-radius:14px;
+        box-shadow:0 6px 24px rgba(0,0,0,.25);pointer-events:none;animation:icpop 1s forwards}
+      .icbot-pop.first{background:#ffd54a}
+      #icbot.min .stats,#icbot.min .ctl,#icbot.min .feed{display:none}
+      #icbot button{touch-action:manipulation}
+      @media (max-width:640px){
+        #icbot{left:6px!important;right:6px!important;top:auto!important;bottom:6px;width:auto;max-height:42vh;font-size:12px}
+        #icbot header{cursor:default;padding:8px}
+        #icbot button{padding:8px 12px;font-size:14px}
+        #icbot .stats span{font-size:15px}
+        #icbot .ctl{flex-wrap:wrap}
+        #icbot .ctl input{width:110px}
+        #icbot .feed{min-height:60px}
+        .icbot-pop{font-size:22px;top:25%}
+      }
+      @keyframes icpop{0%{opacity:0;transform:translate(-50%,-30%) scale(.6)}20%{opacity:1;transform:translate(-50%,-50%) scale(1.05)}
+        100%{opacity:0;transform:translate(-50%,-120%) scale(1)}}`;
+    const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st);
+    const el = document.createElement('div'); el.id = 'icbot';
+    el.innerHTML = `
+      <header><b>🤖 Infinite Craft Bot</b>
+        <button id="icb-toggle">Start</button>
+        <button id="icb-min" class="sec" title="Ein-/Ausklappen">▁</button>
+        <button id="icb-export" class="sec" title="Alle Rezepte als JSON speichern">⬇</button>
+        <button id="icb-reset" class="sec" title="Fortschritt des Bots löschen">⟲</button></header>
+      <div class="stats">
+        <div><span id="icb-items">0</span>Elemente</div>
+        <div><span id="icb-firsts">0</span>Erstentd.</div>
+        <div><span id="icb-req">0</span>Versuche</div>
+        <div><span id="icb-rate">0</span>/min</div>
+      </div>
+      <div class="ctl">
+        <label>Worker <input id="icb-workers" type="range" min="1" max="8" value="${CFG.workers}"> <span id="icb-wv">${CFG.workers}</span></label>
+        <label>Pause <input id="icb-delay" type="range" min="0" max="1000" step="50" value="${CFG.delayMs}"> <span id="icb-dv">${CFG.delayMs}</span>ms</label>
+      </div>
+      <div class="feed" id="icb-feed"></div>`;
+    document.body.appendChild(el);
+    ui = { el, feed: el.querySelector('#icb-feed'), toggle: el.querySelector('#icb-toggle') };
+    ui.toggle.onclick = () => (running ? stop() : start());
+    el.querySelector('#icb-min').onclick = () => el.classList.toggle('min');
+    el.querySelector('#icb-export').onclick = exportJSON;
+    el.querySelector('#icb-reset').onclick = () => {
+      if (!confirm('Bot-Fortschritt wirklich löschen? (Dein normaler Spielstand bleibt.)')) return;
+      localStorage.removeItem(STORE); location.reload();
+    };
+    const w = el.querySelector('#icb-workers'), d = el.querySelector('#icb-delay');
+    w.oninput = () => {
+      const old = CFG.workers; CFG.workers = +w.value; el.querySelector('#icb-wv').textContent = w.value;
+      if (running && CFG.workers > old) for (let i = old; i < CFG.workers; i++) worker(i);
+      if (running && CFG.workers < old) { gen++; for (let i = 0; i < CFG.workers; i++) worker(i); }
+    };
+    d.oninput = () => { CFG.delayMs = +d.value; el.querySelector('#icb-dv').textContent = d.value; };
+    dragable(el, el.querySelector('header'));
+    pending.forEach(([m, c]) => log(m, c)); pending = [];
+    log(`Bereit. ${state.order.length} Elemente bekannt. Drück Start!`, 'info');
+    setInterval(render, 500);
+    render();
+  }
+
+  let pending = [];
+  function log(msg, cls = '') {
+    if (!ui.feed) { pending.push([msg, cls]); return; }
+    const d = document.createElement('div'); d.className = cls; d.textContent = msg;
+    ui.feed.prepend(d);
+    while (ui.feed.childElementCount > CFG.feedMax) ui.feed.lastChild.remove();
+  }
+  function pop(text, first) {
+    const p = document.createElement('div'); p.className = 'icbot-pop' + (first ? ' first' : '');
+    p.textContent = text; document.body.appendChild(p); setTimeout(() => p.remove(), 1000);
+  }
+  function render() {
+    if (!ui.el) return;
+    const now = Date.now();
+    while (times.length && now - times[0] > 60000) times.shift();
+    ui.el.querySelector('#icb-items').textContent = state.order.length;
+    ui.el.querySelector('#icb-firsts').textContent = state.stats.firsts;
+    ui.el.querySelector('#icb-req').textContent = state.stats.requests;
+    ui.el.querySelector('#icb-rate').textContent = times.length;
+    ui.toggle.textContent = running ? 'Pause' : 'Start';
+  }
+  function exportJSON() {
+    const blob = new Blob([JSON.stringify(state.items, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = `infinite-craft-bot-${state.order.length}-items.json`; a.click();
+  }
+  function dragable(el, handle) {
+    let sx, sy, ox, oy;
+    handle.addEventListener('mousedown', e => {
+      if (e.target.tagName === 'BUTTON' || innerWidth <= 640) return;
+      sx = e.clientX; sy = e.clientY; const r = el.getBoundingClientRect(); ox = r.left; oy = r.top;
+      const mv = ev => { el.style.left = ox + ev.clientX - sx + 'px'; el.style.top = oy + ev.clientY - sy + 'px'; el.style.right = 'auto'; };
+      const up = () => { removeEventListener('mousemove', mv); removeEventListener('mouseup', up); };
+      addEventListener('mousemove', mv); addEventListener('mouseup', up);
+    });
+  }
+
+  // Konsole-Zugriff für Neugierige
+  window.icbot = { start, stop, state: () => state, cfg: CFG };
+
+  if (document.body) buildUI();
+  else document.addEventListener('DOMContentLoaded', buildUI);
+})();

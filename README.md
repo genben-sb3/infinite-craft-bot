@@ -1,0 +1,32 @@
+# Infinite Craft Auto-Bot 🤖
+
+Ein Bot, der in [Infinite Craft](https://neal.fun/infinite-craft/) automatisch Elemente kombiniert. Du siehst ihm dabei in einem Panel live zu.
+
+## Installation (Tampermonkey, empfohlen)
+1. Installiere die Browser-Erweiterung **Tampermonkey** (für Firefox oder Chrome).
+2. Klicke im Tampermonkey-Menü auf „Neues Skript erstellen“, ersetze den Inhalt durch `infinite-craft-bot.user.js` und speichere.
+3. Öffne https://neal.fun/infinite-craft/. Oben rechts erscheint das Bot-Panel. Drück **Start**.
+
+## Handy (Brave, Chrome & Co.)
+Hier läuft der Bot als Lesezeichen-Skript. `./build.sh` erzeugt `bookmarklet.txt` und `install.html`. Öffne `install.html` auf dem Handy, tippe auf „Kopieren“ und folge der Anleitung auf der Seite.
+
+👉 Installationsseite fürs Handy: https://genben-sb3.github.io/infinite-craft-bot/
+
+## Schnelltest ohne Erweiterung
+Öffne das Spiel, dann die Konsole mit F12 → Konsole. Füge dort den gesamten Inhalt von `infinite-craft-bot.user.js` ein und drück Enter.
+
+## Bedienung
+- **Start/Pause**: startet oder stoppt den Bot.
+- **Worker**: Anzahl der Kombinationen, die gleichzeitig laufen. Mehr Worker sind schneller.
+- **Pause (ms)**: Wartezeit zwischen zwei Anfragen pro Worker. Weniger ist schneller.
+- **⬇**: speichert alle gefundenen Elemente mit ihren Rezepten als JSON.
+- **⟲**: setzt den Fortschritt des Bots zurück. Dein normaler Spielstand bleibt erhalten.
+- Gelb mit 🏆 = **Erstentdeckung**: Das hat noch niemand auf der Welt gefunden.
+
+## Wie der Bot vorgeht
+Er bevorzugt neu entdeckte Elemente und kombiniert sie mit zufälligen bekannten Elementen. So dringt er schnell in immer „tiefere“ Begriffe vor. Kein Paar wird doppelt probiert. Der Fortschritt bleibt im Browser gespeichert, auch nach einem Neuladen.
+
+## Hinweise
+- Wenn der Server bremst (HTTP 429), pausiert der Bot automatisch ein paar Sekunden. Bei zu vielen Workern wirst du eventuell kurz gesperrt. 3–4 Worker sind ein guter Wert.
+- Wenn nur Fehler kommen, kombiniere einmal selbst zwei Elemente im Spiel. Der Bot übernimmt dann das aktuelle Anfrageformat.
+- Die Bot-Entdeckungen stehen im Bot-Panel, nicht in der Seitenleiste des Spiels.
