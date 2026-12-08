@@ -18,8 +18,9 @@
   const CFG = {
     workers: 2,          // wie viele Anfragen gleichzeitig unterwegs sein dürfen
     delayMs: 300,        // Mindestabstand zwischen zwei Anfragen (Tempo-Obergrenze)
-    newestBias: 0.75,    // Anteil der Versuche, die ein frisch entdecktes Element nutzen
+    newestBias: 0.75,    // (Modus "Breit") Anteil der Versuche mit frisch entdeckten Elementen
     recentWindow: 40,    // "frisch" = die letzten N Entdeckungen
+    mode: 'firsts',      // 'firsts' = gezielt Erstentdeckungen jagen, 'wide' = breit sammeln
     feedMax: 200,        // max. Zeilen im Live-Feed
   };
   const BASE = [
@@ -74,6 +75,32 @@
     stats: { requests: 0, newItems: 0, firsts: 0, nothing: 0 },
   };
   function load() { try { return JSON.parse(localStorage.getItem(STORE)); } catch (_) { return null; } }
+  CFG.mode = localStorage.getItem('icbot-mode') || CFG.mode;
+
+  // ---------- Seltenheit / Tiefe ----------
+  // Erstentdeckungen entstehen fast nur aus seltenen Elementen. Darum bekommt jedes Element:
+  //  depth  = wie viele Kombinationsschritte es von den 4 Grundelementen entfernt ist
+  //  rare   = 1 für eigene Erstentdeckungen, vererbt sich (abgeschwächt) an alle Nachkommen
+  //  uses / firstsFrom = wie oft probiert und wie oft dabei eine Erstentdeckung herauskam (Lernen)
+  function enrich(name) {
+    const it = state.items[name];
+    const ps = (it.from || []).map(p => state.items[p]).filter(Boolean);
+    it.depth = ps.length ? Math.max(...ps.map(p => p.depth || 0)) + 1 : 0;
+    const inherited = ps.length ? Math.max(...ps.map(p => p.rare || 0)) * 0.7 : 0;
+    it.rare = it.firstDiscovery ? 1 : inherited;
+    it.uses = it.uses || 0;
+    it.firstsFrom = it.firstsFrom || 0;
+  }
+  state.order.forEach(enrich); // alte Spielstände nachrüsten
+
+  function weight(name) {
+    const it = state.items[name];
+    const depth = Math.min(it.depth || 0, 15);
+    const learned = (it.firstsFrom + 0.3) / (it.uses + 1); // Elemente, die schon Erstentdeckungen geliefert haben
+    const fresh = Math.max(0, 1 - (it.uses || 0) / 30);     // noch wenig ausprobierte Elemente bevorzugen
+    const odd = Math.min(name.length, 30) / 30;             // lange/spezielle Namen sind oft seltener
+    return 0.05 + 6 * it.rare + 0.35 * depth + 4 * learned + 1 * fresh + 0.5 * odd;
+  }
   let saveTimer = null;
   function save() {
     clearTimeout(saveTimer);
@@ -87,9 +114,21 @@
   function pickPair() {
     const all = state.order;
     const recent = all.slice(-CFG.recentWindow);
+    let pickA = () => (Math.random() < CFG.newestBias ? rnd(recent) : rnd(all)), pickB = () => rnd(all);
+    if (CFG.mode === 'firsts') {
+      // gewichtete Zufallsauswahl: seltene/tiefe Elemente werden viel häufiger gewählt
+      const cum = []; let sum = 0;
+      for (const n of all) { sum += weight(n); cum.push(sum); }
+      const wpick = () => {
+        const x = Math.random() * sum; let lo = 0, hi = cum.length - 1;
+        while (lo < hi) { const m = (lo + hi) >> 1; if (cum[m] < x) lo = m + 1; else hi = m; }
+        return all[lo];
+      };
+      pickA = wpick; pickB = () => (Math.random() < 0.8 ? wpick() : rnd(all));
+    }
     for (let i = 0; i < 300; i++) {
-      const a = Math.random() < CFG.newestBias ? rnd(recent) : rnd(all);
-      const b = rnd(all);
+      const a = pickA();
+      const b = pickB();
       const k = pairKey(a, b);
       if (!state.tried[k] && !inFlight.has(k)) return [a, b, k];
     }
@@ -175,6 +214,10 @@
   function handleResult(a, b, data) {
     const r = data.result;
     const ea = state.items[a]?.emoji || '', eb = state.items[b]?.emoji || '';
+    for (const x of new Set([a, b])) if (state.items[x]) {
+      state.items[x].uses = (state.items[x].uses || 0) + 1;
+      if (data.isNew) state.items[x].firstsFrom = (state.items[x].firstsFrom || 0) + 1;
+    }
     if (!r || r === 'Nothing') {
       state.stats.nothing++;
       log(`${ea} ${a} + ${eb} ${b} = ∅`, 'dim');
@@ -184,6 +227,7 @@
     if (!known) {
       state.items[r] = { emoji: data.emoji || '❔', from: [a, b], firstDiscovery: !!data.isNew, n: state.order.length };
       state.order.push(r);
+      enrich(r);
       state.stats.newItems++;
       if (data.isNew) state.stats.firsts++;
     }
@@ -252,10 +296,11 @@
         <button id="icb-export" class="sec" title="Alle Rezepte als JSON speichern">⬇</button>
         <button id="icb-reset" class="sec" title="Fortschritt des Bots löschen">⟲</button>
         <button id="icb-diag" class="sec" title="Spielspeicher untersuchen">🔍</button></header>
-      <div class="ctl"><button id="icb-sync" style="flex:1">📥 Alle Entdeckungen ins Spiel übernehmen</button></div>
+      <div class="ctl"><button id="icb-sync" style="flex:1">📥 Alle Entdeckungen ins Spiel übernehmen</button>
+        <button id="icb-mode" class="sec"></button></div>
       <div class="stats">
         <div><span id="icb-items">0</span>Elemente</div>
-        <div><span id="icb-firsts">0</span>Erstentd.</div>
+        <div id="icb-firsts-tile" style="cursor:pointer"><span id="icb-firsts">0</span>Erstentd. 📜</div>
         <div><span id="icb-req">0</span>Versuche</div>
         <div><span id="icb-rate">0</span>/min</div>
       </div>
@@ -272,6 +317,16 @@
     el.querySelector('#icb-export').onclick = exportJSON;
     el.querySelector('#icb-diag').onclick = diagnose;
     el.querySelector('#icb-sync').onclick = syncToGame;
+    el.querySelector('#icb-mode').onclick = () => {
+      CFG.mode = CFG.mode === 'firsts' ? 'wide' : 'firsts';
+      localStorage.setItem('icbot-mode', CFG.mode);
+      log(CFG.mode === 'firsts' ? '🏆 Modus: Erstentdeckungen jagen' : '🌍 Modus: breit sammeln', 'info');
+      render();
+    };
+    el.querySelector('#icb-firsts-tile').onclick = () => {
+      const f = state.order.filter(n => state.items[n].firstDiscovery);
+      alert(f.length ? '🏆 Deine Erstentdeckungen:\n\n' + f.map(n => `${state.items[n].emoji} ${n}   (${state.items[n].from.join(' + ')})`).join('\n') : 'Noch keine Erstentdeckungen – weiter so!');
+    };
     el.querySelector('#icb-reset').onclick = () => {
       if (!confirm('Bot-Fortschritt wirklich löschen? (Dein normaler Spielstand bleibt.)')) return;
       localStorage.removeItem(STORE); location.reload();
@@ -311,6 +366,7 @@
     ui.el.querySelector('#icb-req').textContent = state.stats.requests;
     ui.el.querySelector('#icb-rate').textContent = times.length;
     ui.toggle.textContent = running ? 'Pause' : 'Start';
+    ui.el.querySelector('#icb-mode').textContent = CFG.mode === 'firsts' ? '🏆 Modus' : '🌍 Modus';
     const wait = backoffUntil - now;
     ui.el.querySelector('#icb-pace').textContent = wait > 0 ? `🐢 Pause ${fmt(wait)}` : `⚡ alle ${(interval / 1000).toFixed(1)}s`;
   }
