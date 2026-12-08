@@ -1,0 +1,13 @@
+[Unit]
+Description=Infinite Craft Bot (PC-Dauerbetrieb)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/Fun/server
+ExecStart=/usr/bin/node %h/Fun/server/runner.js
+Restart=always
+RestartSec=30
+Nice=10
+
+[Install]
+WantedBy=default.target

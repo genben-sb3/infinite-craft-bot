@@ -33,3 +33,10 @@ Er bevorzugt neu entdeckte Elemente und kombiniert sie mit zufälligen bekannten
 - Wenn der Server bremst (HTTP 429), pausiert der Bot automatisch ein paar Sekunden. Bei zu vielen Workern wirst du eventuell kurz gesperrt. 3–4 Worker sind ein guter Wert.
 - Wenn nur Fehler kommen, kombiniere einmal selbst zwei Elemente im Spiel. Der Bot übernimmt dann das aktuelle Anfrageformat.
 - Die Bot-Entdeckungen stehen im Bot-Panel, nicht in der Seitenleiste des Spiels.
+
+## PC-Dauerbetrieb ☁️
+Der Bot kann rund um die Uhr auf dem PC laufen, in einem unsichtbaren Chromium. Eine GPU ist nicht nötig.
+- Starten/Stoppen: `systemctl --user start|stop icbot`, Protokoll: `journalctl --user -u icbot -f`
+- Alle 5 Minuten lädt er seine Funde in den Branch `data` hoch (`pc.json`).
+- Live-Status fürs Handy: https://genben-sb3.github.io/infinite-craft-bot/status.html
+- Im Bot-Panel auf dem Handy holt ☁️ die PC-Funde. 📥 holt sie automatisch mit und überträgt sie ins Spiel.

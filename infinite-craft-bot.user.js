@@ -416,6 +416,7 @@
         <button id="icb-diag" class="sec" title="Spielspeicher untersuchen">🔍</button></header>
       <div class="ctl"><button id="icb-sync" style="flex:1">📥 Alle Entdeckungen ins Spiel übernehmen</button>
         <button id="icb-mode" class="sec"></button>
+        <button id="icb-pc" class="sec" title="Funde vom PC-Bot holen">☁️</button>
         <button id="icb-goal" class="sec" title="Bestimmtes Element finden (z. B. Daily Challenge)">🎯</button></div>
       <div id="icb-goalbar" style="display:none;padding:0 12px 8px;color:#ffd54a;font-weight:700"></div>
       <div class="stats">
@@ -438,6 +439,7 @@
     el.querySelector('#icb-diag').onclick = diagnose;
     el.querySelector('#icb-sync').onclick = syncToGame;
     el.querySelector('#icb-goal').onclick = setGoal;
+    el.querySelector('#icb-pc').onclick = () => pullPC(false);
     el.querySelector('#icb-mode').onclick = () => {
       if (goal) {
         if (!confirm(`Ziel „${goal.target}“ abbrechen?`)) return;
@@ -509,9 +511,35 @@
   // Es werden nur neue Einträge hinzugefügt, nichts überschrieben. Danach lädt die Seite neu,
   // damit das Spiel die Elemente einliest (und nicht mit seinem alten Stand überschreibt).
   const idbReq = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  // ---------- Funde vom PC-Bot holen ----------
+  const PC_URL = 'https://raw.githubusercontent.com/genben-sb3/infinite-craft-bot/data/pc.json';
+  async function pullPC(quiet) {
+    try {
+      const r = await realFetch(PC_URL + '?t=' + Date.now(), { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const d = await r.json();
+      let added = 0, marked = 0;
+      for (const [n, it] of Object.entries(d.items || {})) { // Reihenfolge = Entdeckungsreihenfolge
+        const mine = state.items[n];
+        if (mine) { if (it.d && !mine.firstDiscovery) { mine.firstDiscovery = true; enrich(n); marked++; } continue; }
+        state.items[n] = { emoji: it.e || '❔', from: it.f || null, firstDiscovery: !!it.d, n: state.order.length };
+        state.order.push(n); enrich(n); added++;
+      }
+      state.stats.firsts = state.order.filter(n => state.items[n].firstDiscovery).length;
+      save(); render();
+      const ago = d.updated ? Math.round((Date.now() - d.updated) / 60000) : '?';
+      log(`☁️ PC-Funde geholt (Stand vor ${ago} min): ${added} neue Elemente${marked ? `, ${marked} neu als 🏆 markiert` : ''}`, added ? 'new' : 'info');
+      return added + marked;
+    } catch (e) {
+      if (!quiet) log(`☁️ PC-Funde nicht erreichbar: ${e.message}`, 'warn');
+      return 0;
+    }
+  }
+
   async function syncToGame() {
     const wasRunning = running;
     if (running) stop();
+    await pullPC(true); // PC-Funde gleich mit übernehmen
     try {
       try { await (window.IC && IC.flushSync && IC.flushSync()); } catch (_) {} // offene Spiel-Speicherungen zuerst abschließen
       const db = await idbReq(indexedDB.open('infinite-craft'));
