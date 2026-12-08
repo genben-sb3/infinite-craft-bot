@@ -379,6 +379,7 @@
     const wasRunning = running;
     if (running) stop();
     try {
+      try { await (window.IC && IC.flushSync && IC.flushSync()); } catch (_) {} // offene Spiel-Speicherungen zuerst abschließen
       const db = await idbReq(indexedDB.open('infinite-craft'));
       if (![...db.objectStoreNames].includes('items') || ![...db.objectStoreNames].includes('saves'))
         throw new Error('Spielspeicher nicht gefunden – einmal im Spiel etwas kombinieren und nochmal versuchen');
@@ -387,15 +388,29 @@
       const save = saves.reduce((a, b) => ((b.updated || 0) > (a.updated || 0) ? b : a));
       const all = await idbReq(db.transaction('items').objectStore('items').getAll());
       const mine = all.filter(i => i.saveId === save.id);
-      const have = new Set(mine.map(i => i.text));
+      const byText = new Map(mine.map(i => [i.text, i]));
       let nextId = mine.reduce((m, i) => Math.max(m, i.id), -1) + 1;
-      const add = state.order.filter(t => !have.has(t));
-      if (!add.length) { db.close(); alert(`Alles schon im Spielstand „${save.name}“ ✅`); if (wasRunning) start(); return; }
-      if (!confirm(`${add.length} neue Elemente in deinen Spielstand „${save.name}“ übernehmen?\nDanach lädt die Seite neu (Lesezeichen danach erneut antippen, um den Bot weiterlaufen zu lassen).`)) {
+      // Spielformat: {id, saveId, text, emoji, discovery?: true, recipes?: [[idA, idB], ...]}
+      const toAdd = [], toMark = [];
+      const ids = new Map(mine.map(i => [i.text, i.id]));
+      for (const t of state.order) { // Reihenfolge = Entdeckungsreihenfolge, Eltern kommen zuerst
+        const it = state.items[t], ex = byText.get(t);
+        if (ex) { if (it.firstDiscovery && !ex.discovery) toMark.push({ ...ex, discovery: true }); continue; }
+        const rec = { id: nextId++, saveId: save.id, text: t, emoji: it.emoji || '❔' };
+        if (it.firstDiscovery) rec.discovery = true;
+        const pa = it.from && it.from.map(x => ids.get(x));
+        if (pa && pa.every(x => x !== undefined)) rec.recipes = [pa];
+        ids.set(t, rec.id);
+        toAdd.push(rec);
+      }
+      if (!toAdd.length && !toMark.length) { db.close(); alert(`Alles schon im Spielstand „${save.name}“ ✅`); if (wasRunning) start(); return; }
+      const nFirst = toAdd.filter(r => r.discovery).length + toMark.length;
+      if (!confirm(`In deinen Spielstand „${save.name}“ übernehmen?\n\n• ${toAdd.length} neue Elemente\n• ${nFirst} Elemente als 🏆 Erstentdeckung markieren\n\nDanach lädt die Seite neu (Lesezeichen danach erneut antippen, um den Bot weiterlaufen zu lassen).`)) {
         db.close(); if (wasRunning) start(); return;
       }
       const tx = db.transaction('items', 'readwrite'), st = tx.objectStore('items');
-      for (const t of add) st.add({ id: nextId++, saveId: save.id, text: t, emoji: state.items[t].emoji || '❔' });
+      for (const r of toAdd) st.add(r);
+      for (const r of toMark) st.put(r);
       await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error); });
       db.close();
       location.reload();
