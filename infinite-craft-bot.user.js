@@ -104,6 +104,28 @@
   }
   state.order.forEach(enrich); // alte Spielstände nachrüsten
 
+  // ---------- Datenbank (Infinibrowser) ----------
+  // db[name] = Anzahl in der Datenbank bekannter Kombinationen mit diesem Element (-1 = Element unbekannt).
+  // Wenige bekannte Kombinationen = selten = fast jeder Versuch ist Neuland → ideale Zutat für Erstentdeckungen.
+  const IB = 'https://infinibrowser.wiki/api/', DBK = 'icbot-db-v1', USESK = 'icbot-dbuses-v1';
+  let db = {}, usesDone = new Set();
+  try { db = JSON.parse(localStorage.getItem(DBK)) || {}; usesDone = new Set(JSON.parse(localStorage.getItem(USESK)) || []); } catch (_) {}
+  let dbTimer = null;
+  const saveDb = () => { clearTimeout(dbTimer); dbTimer = setTimeout(() => {
+    try { localStorage.setItem(DBK, JSON.stringify(db)); localStorage.setItem(USESK, JSON.stringify([...usesDone])); } catch (_) {}
+  }, 2000); };
+  const sure = []; // sichere Rezepte aus der Datenbank: {a, b, r}
+  function dbFactor(name) {
+    const u = db[name];
+    if (u === undefined) return 1;
+    if (u < 0) return 4;       // kennt die Datenbank nicht
+    if (u <= 20) return 3;
+    if (u <= 200) return 1.8;
+    if (u <= 2000) return 1;
+    if (u <= 20000) return 0.3;
+    return 0.1;                // zehntausende bekannte Kombinationen – da ist alles schon entdeckt
+  }
+
   // Wie „speziell“ ist ein Name? Lange, zusammengesetzte, mehrteilige Namen sind fast immer selten.
   function special(name) {
     const words = name.trim().split(/\s+/).length;
@@ -121,7 +143,7 @@
     const learned = (it.firstsFrom + 0.3) / (it.uses + 1);    // Elemente, die schon Erstentdeckungen geliefert haben
     const fresh = Math.max(0, 1 - (it.uses || 0) / 20);       // noch wenig ausprobierte Elemente bevorzugen
     const tired = it.uses > 25 && !it.firstsFrom ? 0.3 : 1;   // oft probiert, nie etwas Neues → abwerten
-    return tired * (0.02 + 6 * it.rare + 0.15 * depth + 4 * learned + 1.2 * fresh + 2 * special(name));
+    return dbFactor(name) * tired * (0.02 + 6 * it.rare + 0.15 * depth + 4 * learned + 1.2 * fresh + 2 * special(name));
   }
   let saveTimer = null;
   function save() {
@@ -172,7 +194,14 @@
       if (!steps.some(st => !state.items[st.r])) return 'goal-ready';
       return inFlight.size ? 'wait' : 'goal-stuck';
     }
-    if (CFG.mode === 'firsts' || CFG.mode === 'target') {
+    if (CFG.mode === 'collect' && Math.random() < 0.6) {
+      while (sure.length) {
+        const x = sure[0], k = pairKey(x.a, x.b);
+        if (state.items[x.r] || state.tried[k] || inFlight.has(k)) { sure.shift(); continue; }
+        sure.shift(); return [x.a, x.b, k];
+      }
+    }
+    if (CFG.mode === 'firsts' || CFG.mode === 'target' || CFG.mode === 'collect') {
       // gewichtete Zufallsauswahl: seltene/tiefe Elemente (bzw. zum Ziel ähnliche) werden viel häufiger gewählt
       const wf = CFG.mode === 'target'
         ? n => 0.05 + 12 * sim(n, goal.target) + 0.1 * Math.min(state.items[n].depth || 0, 10)
@@ -366,6 +395,66 @@
     start();
   }
 
+  // Im Hintergrund: Datenbank-Infos nachschlagen (höflich: ca. 1 Anfrage/Sekunde, alles wird gespeichert)
+  let scouting = false, scoutN = 0;
+  async function ibGet(q) {
+    const r = await realFetch(IB + q);
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }
+  async function scout() {
+    if (scouting) return; scouting = true;
+    try {
+      while (running) {
+        const all = state.order;
+        scoutN++;
+        // a) Sammel-Modus: sichere Rezepte seltener Elemente laden
+        if (CFG.mode === 'collect' && scoutN % 2 === 0 && sure.length < 200) {
+          let best = null, bw = -1;
+          for (let i = 0; i < 300; i++) {
+            const n = all[Math.floor(Math.random() * all.length)];
+            const u = db[n];
+            if (usesDone.has(n) || !(u >= 1 && u <= 150)) continue;
+            const w = weight(n); if (w > bw) { bw = w; best = n; }
+          }
+          if (best) {
+            let found = 0;
+            try {
+              for (let off = 0; off < Math.min(db[best], 100); off += 20) {
+                const j = await ibGet(`uses?id=${encodeURIComponent(best)}&offset=${off}`);
+                for (const x of (j && j.uses) || []) {
+                  const b = x.pair && x.pair.id, r = x.result && x.result.id;
+                  if (b && r && state.items[b] && !state.items[r] && !state.tried[pairKey(best, b)]) { sure.push({ a: best, b, r }); found++; }
+                }
+                await sleep(1000);
+              }
+              usesDone.add(best); saveDb();
+              if (found) log(`📚 ${found} sichere Rezepte mit „${best}“ aus der Datenbank`, 'info');
+            } catch (_) { await sleep(10000); }
+            continue;
+          }
+        }
+        // b) Seltenheit unbekannter Elemente nachschlagen (die vielversprechendsten zuerst)
+        let best = null, bw = -1;
+        for (let i = 0; i < 300; i++) {
+          const n = all[Math.floor(Math.random() * all.length)];
+          if (db[n] !== undefined) continue;
+          const w = weight(n); if (w > bw) { bw = w; best = n; }
+        }
+        if (!best) { await sleep(5000); continue; }
+        try {
+          const j = await ibGet('item?id=' + encodeURIComponent(best));
+          db[best] = j ? (+j.use_count || 0) : -1;
+          if (db[best] < 0) log(`💎 „${best}“ kennt nicht mal die Datenbank – Top-Zutat!`, 'new');
+          else if (db[best] <= 5) log(`💎 „${best}“ hat erst ${db[best]} bekannte Kombinationen – Top-Zutat!`, 'new');
+          saveDb();
+        } catch (_) { await sleep(10000); }
+        await sleep(1000);
+      }
+    } finally { scouting = false; }
+  }
+
   let pcPulled = false;
   function start() {
     if (running) return;
@@ -374,6 +463,7 @@
     gen++;
     log(`▶️ Bot gestartet mit ${CFG.workers} Workern`, 'info');
     for (let i = 0; i < CFG.workers; i++) worker(i);
+    scout();
     render();
   }
   function stop() { running = false; log('⏸️ Pausiert', 'info'); render(); }
@@ -458,9 +548,9 @@
         if (!confirm(`Ziel „${goal.target}“ abbrechen?`)) return;
         CFG.mode = goal.prevMode || 'firsts'; goal = null; saveGoal(); render(); return;
       }
-      CFG.mode = CFG.mode === 'firsts' ? 'wide' : 'firsts';
+      CFG.mode = { firsts: 'collect', collect: 'wide', wide: 'firsts' }[CFG.mode] || 'firsts';
       localStorage.setItem('icbot-mode', CFG.mode);
-      log(CFG.mode === 'firsts' ? '🏆 Modus: Erstentdeckungen jagen' : '🌍 Modus: breit sammeln', 'info');
+      log({ firsts: '🏆 Modus: Erstentdeckungen jagen', collect: '📚 Modus: seltene Zutaten aus der Datenbank sammeln', wide: '🌍 Modus: breit sammeln' }[CFG.mode], 'info');
       render();
     };
     el.querySelector('#icb-firsts-tile').onclick = () => {
@@ -507,7 +597,7 @@
     ui.el.querySelector('#icb-req').textContent = state.stats.requests;
     ui.el.querySelector('#icb-rate').textContent = times.length;
     ui.toggle.textContent = running ? 'Pause' : 'Start';
-    ui.el.querySelector('#icb-mode').textContent = goal ? '🎯 ✖' : CFG.mode === 'firsts' ? '🏆 Modus' : '🌍 Modus';
+    ui.el.querySelector('#icb-mode').textContent = goal ? '🎯 ✖' : { firsts: '🏆 Jagen', collect: '📚 Sammeln', wide: '🌍 Breit' }[CFG.mode] || CFG.mode;
     const gb = ui.el.querySelector('#icb-goalbar');
     let gt = '';
     if (goal) {
@@ -533,13 +623,14 @@
       const d = await r.json();
       let added = 0, marked = 0;
       for (const [n, it] of Object.entries(d.items || {})) { // Reihenfolge = Entdeckungsreihenfolge
+        if (typeof it.u === 'number' && db[n] === undefined) db[n] = it.u;
         const mine = state.items[n];
         if (mine) { if (it.d && !mine.firstDiscovery) { mine.firstDiscovery = true; enrich(n); marked++; } continue; }
         state.items[n] = { emoji: it.e || '❔', from: it.f || null, firstDiscovery: !!it.d, n: state.order.length };
         state.order.push(n); enrich(n); added++;
       }
       state.stats.firsts = state.order.filter(n => state.items[n].firstDiscovery).length;
-      save(); render();
+      save(); saveDb(); render();
       const ago = d.updated ? Math.round((Date.now() - d.updated) / 60000) : '?';
       log(`☁️ PC-Funde geholt (Stand vor ${ago} min): ${added} neue Elemente${marked ? `, ${marked} neu als 🏆 markiert` : ''}`, added ? 'new' : 'info');
       return added + marked;
@@ -676,7 +767,7 @@
   }
 
   // Konsole-Zugriff für Neugierige
-  window.icbot = { start, stop, state: () => state, cfg: CFG, setGoal, goal: () => goal };
+  window.icbot = { start, stop, state: () => state, cfg: CFG, setGoal, goal: () => goal, db: () => db, sure: () => sure.length };
 
   if (document.body) buildUI();
   else document.addEventListener('DOMContentLoaded', buildUI);

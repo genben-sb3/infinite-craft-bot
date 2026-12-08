@@ -14,7 +14,7 @@ const PROFILE = path.join(__dirname, 'profile');
 const DATA_REPO = path.join(__dirname, 'data-repo');
 const CHROME = process.env.ICBOT_CHROME ||
   path.join(process.env.HOME, '.cache/ms-playwright/chromium-1255/chrome-linux64/chrome');
-const MODE = process.env.ICBOT_MODE || 'firsts';
+const MODE = process.env.ICBOT_MODE || 'collect';
 const PUSH_EVERY_MS = 5 * 60 * 1000;      // Funde hochladen
 const RELOAD_EVERY_MS = 6 * 3600 * 1000;  // Seite regelmäßig frisch laden (neue Sitzung)
 const STALL_MS = 15 * 60 * 1000;          // keine Anfrage so lange (ohne Sperre) → neu laden
@@ -41,11 +41,12 @@ async function openGame(ctx) {
   return page;
 }
 
-function snapshot(st, pace) {
+function snapshot(st, pace, db) {
   const items = {};
   for (const n of st.order) {
     const it = st.items[n];
     items[n] = { e: it.emoji, f: it.from, d: !!it.firstDiscovery };
+    if (db && typeof db[n] === 'number') items[n].u = db[n]; // Datenbank-Seltenheit mitliefern
   }
   return {
     updated: Date.now(),
@@ -94,17 +95,20 @@ function push(snap) {
       if (!page || page.isClosed() || Date.now() - loadedAt > RELOAD_EVERY_MS) {
         page = await openGame(ctx); loadedAt = Date.now(); lastReqAt = Date.now();
       }
-      const { st, pace } = await page.evaluate(() => ({
+      const { st, pace, db, sure } = await page.evaluate(() => ({
         st: window.icbot.state(),
         pace: JSON.parse(localStorage.getItem('icbot-pace-v1') || 'null'),
+        db: window.icbot.db(),
+        sure: window.icbot.sure(),
       }));
       const blocked = pace && pace.until > Date.now();
       if (st.stats.requests !== lastReq) { lastReq = st.stats.requests; lastReqAt = Date.now(); }
       else if (!blocked && Date.now() - lastReqAt > STALL_MS) { log('Bot hängt – lade neu'); page = null; continue; }
-      log(`Elemente ${st.order.length} | Erstentdeckungen ${st.stats.firsts} | Versuche ${st.stats.requests}` +
+      const dbN = Object.keys(db).length, rare = Object.values(db).filter(u => u <= 20).length;
+      log(`Elemente ${st.order.length} | Erstentdeckungen ${st.stats.firsts} | Versuche ${st.stats.requests} | DB geprüft ${dbN}, selten ${rare}, Rezepte in Warteschlange ${sure}` +
           (blocked ? ` | gesperrt noch ${Math.round((pace.until - Date.now()) / 60000)} min` : ''));
       if (Date.now() - lastPush > PUSH_EVERY_MS) {
-        try { push(snapshot(st, pace)); lastPush = Date.now(); log('Funde hochgeladen'); }
+        try { push(snapshot(st, pace, db)); lastPush = Date.now(); log('Funde hochgeladen'); }
         catch (e) { log('Hochladen fehlgeschlagen:', String(e.stderr || e.message).trim()); lastPush = Date.now() - PUSH_EVERY_MS + 60000; }
       }
     } catch (e) {
