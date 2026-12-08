@@ -15,6 +15,9 @@ Hier läuft der Bot als Lesezeichen-Skript. `./build.sh` erzeugt `bookmarklet.tx
 ## Schnelltest ohne Erweiterung
 Öffne das Spiel, dann die Konsole mit F12 → Konsole. Füge dort den gesamten Inhalt von `infinite-craft-bot.user.js` ein und drück Enter.
 
+## Ziel-Modus 🎯 (Daily Challenge)
+Tippe auf 🎯 und gib ein Element ein, z. B. „Time Traveler“. Der Bot holt sich den kürzesten Weg aus der [Infinibrowser](https://infinibrowser.wiki)-Datenbank und sammelt alle Zutaten. Den letzten Schritt machst du selbst im Spiel, damit die Daily Challenge zählt. Ohne Rezept in der Datenbank sucht er über ähnliche Wörter.
+
 ## Bedienung
 - **Start/Pause**: startet oder stoppt den Bot.
 - **Worker**: Anzahl der Kombinationen, die gleichzeitig laufen. Mehr Worker sind schneller.

@@ -44,7 +44,18 @@
         log(`ℹ️ Spiel-Anfrage mitgeschnitten: ${captured.url.pathname}${captured.url.search}`, 'info');
       }
     } catch (_) {}
-    return realFetch(input, init);
+    const pr = realFetch(input, init);
+    try {
+      const url = typeof input === 'string' ? input : input.url;
+      if (url && url.includes('/api/infinite-craft/pair') && !(init && init.__icbot))
+        pr.then(r => r.clone().json()).then(d => {
+          if (hint && d && d.result && d.result.toLowerCase() === hint.target.toLowerCase()) {
+            localStorage.removeItem(HINT); hint = null;
+            celebrate(d.result, d.emoji, true);
+          }
+        }).catch(() => {});
+    } catch (_) {}
+    return pr;
   };
 
   function buildRequest(a, b) {
@@ -107,6 +118,27 @@
     saveTimer = setTimeout(() => localStorage.setItem(STORE, JSON.stringify(state)), 500);
   }
 
+  // ---------- Ziel-Modus ----------
+  // goal = { target, steps: [{a,b,r}] | null, selfLast, prevMode }
+  const GOAL = 'icbot-goal-v1', HINT = 'icbot-hint-v1';
+  let goal = null, hint = null, finishing = false;
+  try { goal = JSON.parse(localStorage.getItem(GOAL)); hint = JSON.parse(localStorage.getItem(HINT)); } catch (_) {}
+  if (goal) CFG.mode = 'target';
+  const saveGoal = () => (goal ? localStorage.setItem(GOAL, JSON.stringify(goal)) : localStorage.removeItem(GOAL));
+  const same = (x, y) => x.toLowerCase() === y.toLowerCase();
+  const titleCase = t => t.toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase());
+  // grobe Wort-Ähnlichkeit (für Ziele ohne bekanntes Rezept)
+  function sim(a, b) {
+    a = a.toLowerCase(); b = b.toLowerCase();
+    if (a === b) return 1;
+    const tg = x => { const t = new Set(), p = `  ${x} `; for (let i = 0; i < p.length - 2; i++) t.add(p.slice(i, i + 3)); return t; };
+    const A = tg(a), B = tg(b); let inter = 0; for (const x of A) if (B.has(x)) inter++;
+    const wb = b.split(/\W+/).filter(w => w.length > 2);
+    const words = a.split(/\W+/).filter(w => w.length > 2 && wb.some(y => y.includes(w) || w.includes(y))).length;
+    return Math.min(1, inter / (A.size + B.size - inter) + 0.3 * words);
+  }
+  function goalSteps() { return goal && goal.steps ? (goal.selfLast ? goal.steps.slice(0, -1) : goal.steps) : null; }
+
   const pairKey = (a, b) => (a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`);
   const rnd = arr => arr[Math.floor(Math.random() * arr.length)];
   const inFlight = new Set();
@@ -115,10 +147,27 @@
     const all = state.order;
     const recent = all.slice(-CFG.recentWindow);
     let pickA = () => (Math.random() < CFG.newestBias ? rnd(recent) : rnd(all)), pickB = () => rnd(all);
-    if (CFG.mode === 'firsts') {
-      // gewichtete Zufallsauswahl: seltene/tiefe Elemente werden viel häufiger gewählt
+    const steps = CFG.mode === 'target' ? goalSteps() : null;
+    if (steps) {
+      // Rezept Schritt für Schritt abarbeiten
+      for (const st of steps) {
+        if (state.items[st.r]) continue;
+        if (!state.items[st.a] || !state.items[st.b]) continue; // Zutat fehlt noch
+        const k = pairKey(st.a, st.b);
+        if (inFlight.has(k)) continue;
+        if (state.tried[k] && state.tried[k] !== st.r) continue; // kam etwas anderes heraus
+        return [st.a, st.b, k];
+      }
+      if (!steps.some(st => !state.items[st.r])) return 'goal-ready';
+      return inFlight.size ? 'wait' : 'goal-stuck';
+    }
+    if (CFG.mode === 'firsts' || CFG.mode === 'target') {
+      // gewichtete Zufallsauswahl: seltene/tiefe Elemente (bzw. zum Ziel ähnliche) werden viel häufiger gewählt
+      const wf = CFG.mode === 'target'
+        ? n => 0.05 + 12 * sim(n, goal.target) + 0.1 * Math.min(state.items[n].depth || 0, 10)
+        : weight;
       const cum = []; let sum = 0;
-      for (const n of all) { sum += weight(n); cum.push(sum); }
+      for (const n of all) { sum += wf(n); cum.push(sum); }
       const wpick = () => {
         const x = Math.random() * sum; let lo = 0, hi = cum.length - 1;
         while (lo < hi) { const m = (lo + hi) >> 1; if (cum[m] < x) lo = m + 1; else hi = m; }
@@ -167,6 +216,12 @@
       if (!running || myGen !== gen) break;
       const p = pickPair();
       if (!p) { log('🏁 Alle Kombinationen ausprobiert!', 'info'); running = false; break; }
+      if (p === 'wait') { await sleep(300); continue; }
+      if (p === 'goal-ready') { finishGoal(); break; }
+      if (p === 'goal-stuck') {
+        log('⚠️ Das Rezept aus der Datenbank klappt hier nicht ganz – suche jetzt über ähnliche Wörter weiter.', 'warn');
+        goal.steps = null; saveGoal(); continue;
+      }
       const [a, b, k] = p;
       inFlight.add(k);
       try {
@@ -235,6 +290,69 @@
     const prefix = data.isNew ? '🏆 ERSTENTDECKUNG! ' : known ? '' : '✨ ';
     log(`${prefix}${ea} ${a} + ${eb} ${b} = ${data.emoji || ''} ${r}`, tag);
     if (!known) pop(`${data.emoji || ''} ${r}`, data.isNew);
+    if (goal && same(r, goal.target)) {
+      const t = goal.target;
+      CFG.mode = goal.prevMode || 'firsts'; goal = null; saveGoal();
+      stop();
+      celebrate(r, data.emoji, false);
+      log(`Tipp: Mit 📥 übernimmst du „${t}“ in dein Spiel.`, 'info');
+    }
+  }
+
+  // Alle Zutaten bereit → Spieler macht den letzten Schritt selbst im Spiel (zählt für die Daily Challenge)
+  function finishGoal() {
+    if (finishing) return; finishing = true;
+    stop();
+    const last = goal.steps[goal.steps.length - 1];
+    hint = { target: goal.target, a: last.a, b: last.b };
+    localStorage.setItem(HINT, JSON.stringify(hint));
+    CFG.mode = goal.prevMode || 'firsts'; goal = null; saveGoal();
+    const ea = state.items[last.a]?.emoji || '', eb = state.items[last.b]?.emoji || '';
+    log(`🎯 Alles bereit! Kombiniere jetzt im Spiel: ${ea} ${last.a} + ${eb} ${last.b}`, 'first');
+    alert(`🎯 Fast geschafft!\n\nAlle Zutaten für „${hint.target}“ sind gefunden.\n\nJetzt werden sie in dein Spiel übernommen. Danach ziehst du im Spiel\n\n${ea} ${last.a}  auf  ${eb} ${last.b}\n\nund bekommst „${hint.target}“ – live! 🎉`);
+    finishing = false;
+    syncToGame();
+  }
+
+  function celebrate(name, emoji, byGame) {
+    const p = document.createElement('div'); p.className = 'icbot-pop first';
+    p.style.animation = 'icpop 3s forwards'; p.textContent = `🎉 ${emoji || ''} ${name} 🎉`;
+    document.body.appendChild(p); setTimeout(() => p.remove(), 3000);
+    log(`🎉🎯 ZIEL ERREICHT: ${emoji || ''} ${name}${byGame ? ' – im Spiel hergestellt!' : ''}`, 'first');
+    render();
+  }
+
+  async function setGoal() {
+    const t = (prompt('Welches Element soll der Bot finden?\n(z. B. die Daily Challenge)', 'Time Traveler') || '').trim();
+    if (!t) return;
+    const have = state.order.find(n => same(n, t));
+    if (have) { alert(`Du hast „${have}“ schon! ✅ Mit 📥 kommt es in dein Spiel.`); return; }
+    log(`🔎 Suche ein Rezept für „${t}“ in der Infinibrowser-Datenbank…`, 'info');
+    let steps = null, name = t;
+    for (const cand of [...new Set([t, titleCase(t)])]) {
+      try {
+        const r = await realFetch(`https://infinibrowser.wiki/api/recipe?id=${encodeURIComponent(cand)}`);
+        if (!r.ok) continue;
+        const d = await r.json();
+        if (d && Array.isArray(d.steps) && d.steps.length) {
+          steps = d.steps.map(x => ({ a: x.a.id, b: x.b.id, r: x.result.id }));
+          name = steps[steps.length - 1].r;
+          break;
+        }
+      } catch (_) {}
+    }
+    let selfLast = false;
+    if (steps) {
+      log(`📖 Rezept gefunden (${steps.length} Schritte):`, 'info');
+      steps.forEach((x, i) => log(`   ${i + 1}. ${x.a} + ${x.b} = ${x.r}`, 'dim'));
+      selfLast = confirm(`Rezept für „${name}“ gefunden: ${steps.length} Schritte.\n\nOK = Bot sammelt alle Zutaten, den LETZTEN Schritt machst du selbst im Spiel (nötig, damit die Daily Challenge zählt)\n\nAbbrechen = Bot macht alles allein`);
+    } else {
+      log(`🤔 Kein Rezept in der Datenbank. Ich suche über ähnliche Wörter – das kann dauern und klappt nicht immer. Tipp: Schreibweise prüfen.`, 'warn');
+    }
+    goal = { target: name, steps, selfLast, prevMode: CFG.mode === 'target' ? 'firsts' : CFG.mode };
+    CFG.mode = 'target'; saveGoal();
+    if (running) { stop(); }
+    start();
   }
 
   function start() {
@@ -297,7 +415,9 @@
         <button id="icb-reset" class="sec" title="Fortschritt des Bots löschen">⟲</button>
         <button id="icb-diag" class="sec" title="Spielspeicher untersuchen">🔍</button></header>
       <div class="ctl"><button id="icb-sync" style="flex:1">📥 Alle Entdeckungen ins Spiel übernehmen</button>
-        <button id="icb-mode" class="sec"></button></div>
+        <button id="icb-mode" class="sec"></button>
+        <button id="icb-goal" class="sec" title="Bestimmtes Element finden (z. B. Daily Challenge)">🎯</button></div>
+      <div id="icb-goalbar" style="display:none;padding:0 12px 8px;color:#ffd54a;font-weight:700"></div>
       <div class="stats">
         <div><span id="icb-items">0</span>Elemente</div>
         <div id="icb-firsts-tile" style="cursor:pointer"><span id="icb-firsts">0</span>Erstentd. 📜</div>
@@ -317,7 +437,12 @@
     el.querySelector('#icb-export').onclick = exportJSON;
     el.querySelector('#icb-diag').onclick = diagnose;
     el.querySelector('#icb-sync').onclick = syncToGame;
+    el.querySelector('#icb-goal').onclick = setGoal;
     el.querySelector('#icb-mode').onclick = () => {
+      if (goal) {
+        if (!confirm(`Ziel „${goal.target}“ abbrechen?`)) return;
+        CFG.mode = goal.prevMode || 'firsts'; goal = null; saveGoal(); render(); return;
+      }
       CFG.mode = CFG.mode === 'firsts' ? 'wide' : 'firsts';
       localStorage.setItem('icbot-mode', CFG.mode);
       log(CFG.mode === 'firsts' ? '🏆 Modus: Erstentdeckungen jagen' : '🌍 Modus: breit sammeln', 'info');
@@ -341,6 +466,7 @@
     dragable(el, el.querySelector('header'));
     pending.forEach(([m, c]) => log(m, c)); pending = [];
     log(`Bereit. ${state.order.length} Elemente bekannt. Drück Start!`, 'info');
+    if (hint) log(`🎯 Letzter Schritt für „${hint.target}“: Ziehe im Spiel ${hint.a} auf ${hint.b}!`, 'first');
     if (backoffUntil > Date.now()) log(`⛔ Noch gesperrt: ${fmt(backoffUntil - Date.now())}. Du kannst trotzdem Start drücken – der Bot wartet von selbst.`, 'warn');
     setInterval(render, 500);
     render();
@@ -366,7 +492,15 @@
     ui.el.querySelector('#icb-req').textContent = state.stats.requests;
     ui.el.querySelector('#icb-rate').textContent = times.length;
     ui.toggle.textContent = running ? 'Pause' : 'Start';
-    ui.el.querySelector('#icb-mode').textContent = CFG.mode === 'firsts' ? '🏆 Modus' : '🌍 Modus';
+    ui.el.querySelector('#icb-mode').textContent = goal ? '🎯 ✖' : CFG.mode === 'firsts' ? '🏆 Modus' : '🌍 Modus';
+    const gb = ui.el.querySelector('#icb-goalbar');
+    let gt = '';
+    if (goal) {
+      const st = goalSteps();
+      gt = st ? `🎯 ${goal.target}: Schritt ${st.filter(x => state.items[x.r]).length}/${st.length}${goal.selfLast ? ' (+1 machst du)' : ''}`
+              : `🎯 Suche „${goal.target}“ über ähnliche Wörter…`;
+    } else if (hint) gt = `👉 Jetzt im Spiel kombinieren: ${state.items[hint.a]?.emoji || ''} ${hint.a} + ${state.items[hint.b]?.emoji || ''} ${hint.b} → ${hint.target}`;
+    gb.textContent = gt; gb.style.display = gt ? 'block' : 'none';
     const wait = backoffUntil - now;
     ui.el.querySelector('#icb-pace').textContent = wait > 0 ? `🐢 Pause ${fmt(wait)}` : `⚡ alle ${(interval / 1000).toFixed(1)}s`;
   }
@@ -501,7 +635,7 @@
   }
 
   // Konsole-Zugriff für Neugierige
-  window.icbot = { start, stop, state: () => state, cfg: CFG };
+  window.icbot = { start, stop, state: () => state, cfg: CFG, setGoal, goal: () => goal };
 
   if (document.body) buildUI();
   else document.addEventListener('DOMContentLoaded', buildUI);
