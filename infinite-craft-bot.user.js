@@ -146,9 +146,29 @@
     return dbFactor(name) * tired * (0.02 + 6 * it.rare + 0.15 * depth + 4 * learned + 1.2 * fresh + 2 * special(name));
   }
   let saveTimer = null;
+  // Bot-Fortschritt liegt in einer eigenen IndexedDB ("icbot"), weil localStorage nur ~5 MB fasst
+  // und die Liste der probierten Kombinationen schnell größer wird.
+  const kvOpen = () => new Promise((res, rej) => {
+    const r = indexedDB.open('icbot', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+  async function kvGet(k) {
+    const d = await kvOpen();
+    return new Promise(res => { const q = d.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => { d.close(); res(q.result); }; q.onerror = () => { d.close(); res(undefined); }; });
+  }
+  async function kvSet(k, v) {
+    const d = await kvOpen();
+    return new Promise((res, rej) => { const t = d.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = () => { d.close(); res(); }; t.onerror = () => { d.close(); rej(t.error); }; });
+  }
+  let saveErr = false;
   function save() {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => localStorage.setItem(STORE, JSON.stringify(state)), 500);
+    saveTimer = setTimeout(() => {
+      kvSet('state', state)
+        .then(() => { saveErr = false; if (localStorage.getItem(STORE) !== null) localStorage.removeItem(STORE); })
+        .catch(e => { if (!saveErr) log(`❌ Speichern fehlgeschlagen: ${e && e.message}`, 'err'); saveErr = true; });
+    }, 3000);
   }
 
   // ---------- Ziel-Modus ----------
@@ -559,7 +579,7 @@
     };
     el.querySelector('#icb-reset').onclick = () => {
       if (!confirm('Bot-Fortschritt wirklich löschen? (Dein normaler Spielstand bleibt.)')) return;
-      localStorage.removeItem(STORE); location.reload();
+      localStorage.removeItem(STORE); kvSet('state', null).finally(() => location.reload());
     };
     const w = el.querySelector('#icb-workers'), d = el.querySelector('#icb-delay');
     w.oninput = () => {
@@ -767,8 +787,19 @@
   }
 
   // Konsole-Zugriff für Neugierige
-  window.icbot = { start, stop, state: () => state, cfg: CFG, setGoal, goal: () => goal, db: () => db, sure: () => sure.length };
+  // Gespeicherten Fortschritt aus IndexedDB laden, bevor es losgeht
+  const ready = (async () => {
+    try {
+      const s2 = await kvGet('state');
+      if (s2 && s2.order && s2.items && (!state.stats || (s2.stats && s2.stats.requests >= state.stats.requests))) {
+        state = s2; state.order.forEach(enrich);
+      } else if (localStorage.getItem(STORE) !== null) save(); // alten localStorage-Stand umziehen
+    } catch (_) {}
+  })();
+  window.icbot = { start, stop, state: () => state, cfg: CFG, setGoal, goal: () => goal, db: () => db, sure: () => sure.length, ready, pullPC };
 
-  if (document.body) buildUI();
-  else document.addEventListener('DOMContentLoaded', buildUI);
+  ready.then(() => {
+    if (document.body) buildUI();
+    else document.addEventListener('DOMContentLoaded', buildUI);
+  });
 })();

@@ -35,6 +35,8 @@ async function openGame(ctx) {
   if (!(await page.evaluate(() => !!window.IC).catch(() => false))) throw new Error('Spiel lädt nicht (Cloudflare?)');
   await page.evaluate(m => localStorage.setItem('icbot-mode', m), MODE);
   await page.evaluate(fs.readFileSync(BOT, 'utf8'));
+  await page.evaluate(() => window.icbot.ready);           // gespeicherten Fortschritt laden lassen
+  await page.evaluate(() => window.icbot.pullPC(true)).catch(() => {}); // eigene letzte Funde zurückholen (falls etwas verloren ging)
   await page.evaluate(() => window.icbot.start());
   const tok = await page.evaluate(() => (window.craftSessionToken || '').length).catch(() => -1);
   log(`Spiel geladen, Bot gestartet (Modus: ${MODE}), Sitzungs-Token: ${tok > 0 ? 'ja' : 'NEIN'} (${tok})`);
