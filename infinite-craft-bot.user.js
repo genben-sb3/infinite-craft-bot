@@ -432,6 +432,28 @@
         db.close();
       }
     } catch (e) { out.push('IDB error ' + e.message); }
+    // Welche Felder haben Elemente im Spielspeicher? (z. B. eine Erstentdeckungs-Markierung)
+    try {
+      const db = await idbReq(indexedDB.open('infinite-craft'));
+      const all = await idbReq(db.transaction('items').objectStore('items').getAll());
+      db.close();
+      const shapes = {};
+      for (const r of all) { const k = Object.keys(r).sort().join(','); shapes[k] = (shapes[k] || 0) + 1; }
+      out.push(`ITEM-FELDER: ${cut(shapes, 600)}`);
+      const extra = all.filter(r => Object.keys(r).some(k => !['id', 'saveId', 'text', 'emoji'].includes(k))).slice(0, 5);
+      out.push(`ITEMS MIT EXTRA-FELDERN: ${cut(extra, 800)}`);
+    } catch (e) { out.push('item-scan error ' + e.message); }
+    // Im Spielcode nach "discover" suchen, um den Feldnamen zu finden
+    try {
+      const srcs = [...document.scripts].map(x => x.src).filter(u => u && u.startsWith(location.origin));
+      const hits = new Set();
+      for (const u of srcs) {
+        const t = await (await realFetch(u)).text();
+        for (const m of t.matchAll(/.{0,90}(discover|isNew).{0,90}/g)) { hits.add(m[0]); if (hits.size >= 25) break; }
+        if (hits.size >= 25) break;
+      }
+      out.push(`CODE (${srcs.length} Dateien):\n` + [...hits].join('\n---\n'));
+    } catch (e) { out.push('code-scan error ' + e.message); }
     out.push(`token: ${typeof window.craftSessionToken} len=${(window.craftSessionToken || '').length}`);
     try { out.push(`IC.craft: ${String(window.IC && IC.craft).slice(0, 500)}`); out.push(`verifyCraftSession: ${String(window.verifyCraftSession).slice(0, 500)}`); } catch (_) {}
     try { if (window.IC) out.push(`IC: ${Object.keys(window.IC).map(k => k + ':' + typeof window.IC[k]).join(', ')}`); } catch (e) { out.push('IC error ' + e.message); }
