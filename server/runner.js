@@ -36,7 +36,8 @@ async function openGame(ctx) {
   await page.evaluate(m => localStorage.setItem('icbot-mode', m), MODE);
   await page.evaluate(fs.readFileSync(BOT, 'utf8'));
   await page.evaluate(() => window.icbot.start());
-  log(`Spiel geladen, Bot gestartet (Modus: ${MODE})`);
+  const tok = await page.evaluate(() => (window.craftSessionToken || '').length).catch(() => -1);
+  log(`Spiel geladen, Bot gestartet (Modus: ${MODE}), Sitzungs-Token: ${tok > 0 ? 'ja' : 'NEIN'} (${tok})`);
   return page;
 }
 

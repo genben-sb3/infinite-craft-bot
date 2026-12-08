@@ -104,13 +104,24 @@
   }
   state.order.forEach(enrich); // alte Spielstände nachrüsten
 
+  // Wie „speziell“ ist ein Name? Lange, zusammengesetzte, mehrteilige Namen sind fast immer selten.
+  function special(name) {
+    const words = name.trim().split(/\s+/).length;
+    let x = Math.min(name.length, 30) / 30;                  // Länge
+    if (words >= 2) x += 0.6;                                 // „Cthulhucake Prime“
+    if (words >= 3) x += 0.6;                                 // „Fire Breathing Penguinosaurus Rex“
+    if (/[a-z][A-Z]|zilla|saurus|nado|zombie|ception/i.test(name)) x += 0.5; // Mischwörter
+    if (/^(the |a )?(water|fire|wind|earth|steam|stone|dust|lava|mud|plant|smoke|sand|rain|cloud|sea|lake|ocean|tree|life|human)$/i.test(name)) x -= 1; // Allerweltswörter
+    return Math.max(0, x);
+  }
+
   function weight(name) {
     const it = state.items[name];
-    const depth = Math.min(it.depth || 0, 15);
-    const learned = (it.firstsFrom + 0.3) / (it.uses + 1); // Elemente, die schon Erstentdeckungen geliefert haben
-    const fresh = Math.max(0, 1 - (it.uses || 0) / 30);     // noch wenig ausprobierte Elemente bevorzugen
-    const odd = Math.min(name.length, 30) / 30;             // lange/spezielle Namen sind oft seltener
-    return 0.05 + 6 * it.rare + 0.35 * depth + 4 * learned + 1 * fresh + 0.5 * odd;
+    const depth = Math.min(it.depth || 0, 40);
+    const learned = (it.firstsFrom + 0.3) / (it.uses + 1);    // Elemente, die schon Erstentdeckungen geliefert haben
+    const fresh = Math.max(0, 1 - (it.uses || 0) / 20);       // noch wenig ausprobierte Elemente bevorzugen
+    const tired = it.uses > 25 && !it.firstsFrom ? 0.3 : 1;   // oft probiert, nie etwas Neues → abwerten
+    return tired * (0.02 + 6 * it.rare + 0.15 * depth + 4 * learned + 1.2 * fresh + 2 * special(name));
   }
   let saveTimer = null;
   function save() {
@@ -355,8 +366,10 @@
     start();
   }
 
+  let pcPulled = false;
   function start() {
     if (running) return;
+    if (!pcPulled && CFG.mode === 'firsts') { pcPulled = true; pullPC(true); } // ausgefallene PC-Funde als Zutaten
     running = true;
     gen++;
     log(`▶️ Bot gestartet mit ${CFG.workers} Workern`, 'info');
