@@ -97,6 +97,11 @@ function push(snap) {
       if (!page || page.isClosed() || Date.now() - loadedAt > RELOAD_EVERY_MS) {
         page = await openGame(ctx); loadedAt = Date.now(); lastReqAt = Date.now();
       }
+      // neal.funs Statistik-Puffer läuft im unsichtbaren Browser voll und sprengt den 5-MB-Speicher – leeren
+      await page.evaluate(() => {
+        let n = 0; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); n += k.length + (localStorage.getItem(k) || '').length; }
+        if (n > 2e6) localStorage.removeItem('PageOS_Kinesis');
+      }).catch(() => {});
       const { st, pace, db, sure } = await page.evaluate(() => ({
         st: window.icbot.state(),
         pace: JSON.parse(localStorage.getItem('icbot-pace-v1') || 'null'),
