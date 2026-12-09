@@ -49,3 +49,9 @@ javascript:(function(){var s=document.createElement("script");s.src="https://gen
 ```
 - Schachlösungen liest der Bot aus dem Spielcode. Die Videos jeder Länge stammen aus der Tabelle in [pog5/nealpasswordgame](https://github.com/pog5/nealpasswordgame) (Password Game TAS von Mabi19) und werden zur Laufzeit geladen.
 - Hat die Uhrzeit zu viele Ziffern (die Ziffern müssen zusammen 25 ergeben), wartet der Bot und zeigt an, ab wann es wieder klappt.
+
+## 🤖 Robot-Bot („I'm Not a Robot“, neal.fun/not-a-robot)
+Ein Express-Bot zum Zuschauen: Er zeigt jedes der 48 Level kurz an und meldet es dann als geschafft. Tempo: 👀 Zuschauen, 🐇 Schnell oder ⚡ Turbo. Vor dem Finale „The Inventor“ hält er an, damit du das Ende selbst erlebst. ⟲ startet wieder bei Level 1.
+```
+javascript:(function(){var s=document.createElement("script");s.src="https://genben-sb3.github.io/infinite-craft-bot/robot.js?"+Date.now();document.body.appendChild(s)})()
+```
