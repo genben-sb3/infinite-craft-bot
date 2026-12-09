@@ -40,3 +40,12 @@ Der Bot kann rund um die Uhr auf dem PC laufen, in einem unsichtbaren Chromium. 
 - Alle 5 Minuten lädt er seine Funde in den Branch `data` hoch (`pc.json`).
 - Live-Status fürs Handy: https://genben-sb3.github.io/infinite-craft-bot/status.html
 - Im Bot-Panel auf dem Handy holt ☁️ die PC-Funde. 📥 holt sie automatisch mit und überträgt sie ins Spiel.
+
+## 🔐 Password-Game-Bot (neal.fun/password-game)
+Er löst alle 36 Regeln der Password Game und tippt dabei sichtbar. Getestet hat er gewonnen: in etwa 10 s im Modus 👀 Zuschauen und in etwa 5–18 s im Modus ⚡ Turbo (je nach YouTube-Ladezeit).
+Lesezeichen (URL):
+```
+javascript:(function(){var s=document.createElement("script");s.src="https://genben-sb3.github.io/infinite-craft-bot/pw.js?"+Date.now();document.body.appendChild(s)})()
+```
+- Schachlösungen liest der Bot aus dem Spielcode. Die Videos jeder Länge stammen aus der Tabelle in [pog5/nealpasswordgame](https://github.com/pog5/nealpasswordgame) (Password Game TAS von Mabi19) und werden zur Laufzeit geladen.
+- Hat die Uhrzeit zu viele Ziffern (die Ziffern müssen zusammen 25 ergeben), wartet der Bot und zeigt an, ab wann es wieder klappt.
